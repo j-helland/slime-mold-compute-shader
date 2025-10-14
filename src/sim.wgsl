@@ -94,35 +94,9 @@ fn main(
     if pos_new.y < -1.0 { pos_new.y = 1.0; }
     let coord_new = get_coord(pos_new);
 
-    //let particle_old = textureLoad(particle_map, coord).x;
-    //textureStore(particle_map, coord, vec4f(particle_old - 1.0));
     let particle_new = textureLoad(particle_map, coord_new).x;
     textureStore(particle_map, coord_new, vec4f(particle_new + 1.0));
 
     positions[idx] = pos_new;
     headings[idx] = angle;
-
-    //let angle = headings[idx];
-    //let rot = mat2x2(cos(angle), -sin(angle), sin(angle), cos(angle));
-    //let dir = rot * vec2f(0.0, 1.0);
-
-    //var p = positions[idx];
-    //p += dir * params.dt * 1e-3;
-
-    //// keep NDC
-    //if p.x > 1.0 { p.x = -1.0; }
-    //if p.x < -1.0 { p.x = 1.0; }
-    //if p.y > 1.0 { p.y = -1.0; }
-    //if p.y < -1.0 { p.y = 1.0; }
-
-    //positions[idx] = p;
-
-    //let t = params.dt * params.base_speed;
-    //let wiggle = 1e-3 * vec2f(sin(f32(idx) * 0.1 + t), cos(f32(idx) * 0.1 + t));
-    //p += wiggle + vec2f(0.0005, 0.0);
-    //if p.x > 1.0 { p.x = -1.0; }
-    //positions[idx] = p;
-
-
-    //textureStore(particle_map, coord, vec4f(1.0, 0.0, 0.0, 0.0));
 }

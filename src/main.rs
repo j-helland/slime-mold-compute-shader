@@ -21,7 +21,7 @@ use winit::{
 };
 
 use crate::{
-    gpu_resources::{SimTextures, SimulationBindGroups, SimulationBuffers},
+    gpu_resources::{GpuFragUniforms, SimTextures, SimulationBindGroups, SimulationBuffers},
     pipeline::SimulationPipelines,
     renderer::Renderer,
     sim::{SimulationConfig, SimulationState},
@@ -49,6 +49,15 @@ impl State {
         let textures = SimTextures::new(device, sim.config.texture);
         textures.clear(renderer.queue());
         let bind_groups = SimulationBindGroups::new(device, &buffers, &textures);
+        let initial_frag_uniforms = GpuFragUniforms {
+            time_sec: 0.0,
+            _pad: [0.0; 3],
+        };
+        renderer.queue().write_buffer(
+            bind_groups.frag_uniforms(),
+            0,
+            bytemuck::bytes_of(&initial_frag_uniforms),
+        );
         let pipelines = SimulationPipelines::new(device, &bind_groups, renderer.surface_format());
 
         Self {
@@ -68,10 +77,23 @@ impl State {
         self.last_frame = now;
         self.time_accum += dt;
 
-        let uniforms = self.sim.gpu_uniforms_with_dt(self.time_accum.as_secs_f32());
+        let uniforms = self.sim.gpu_uniforms_with_dt(dt.as_secs_f32());
+        //let uniforms = self
+        //    .sim
+        //    .gpu_uniforms_with_dt(self.time_accum.as_secs_f32() * 1e-1);
         queue.write_buffer(self.buffers.params(), 0, bytemuck::bytes_of(&uniforms));
 
         self.textures.clear_particle_map(queue);
+
+        let frag_uniforms = GpuFragUniforms {
+            time_sec: self.time_accum.as_secs_f32(),
+            _pad: [0.0; 3],
+        };
+        queue.write_buffer(
+            self.bind_groups.frag_uniforms(),
+            0,
+            bytemuck::bytes_of(&frag_uniforms),
+        );
     }
 
     fn rotate_trail_targets(&mut self) {
@@ -119,7 +141,7 @@ impl ApplicationHandler<State> for App {
                 event_loop
                     .create_window(
                         Window::default_attributes()
-                            .with_title("🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠")
+                            .with_title("🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠")
                     )
                     .unwrap(),
             )

@@ -2,6 +2,13 @@ use wgpu::util::DeviceExt;
 
 use crate::sim::{GpuSimUniforms, Particle, TextureSize};
 
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuFragUniforms {
+    pub time_sec: f32,
+    pub _pad: [f32; 3],
+}
+
 pub const PARTICLE_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const TRAIL_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
@@ -172,6 +179,7 @@ fn create_render_bind_group(
     particle_view: &wgpu::TextureView,
     trail_view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    frag_uniforms: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("render bind group"),
@@ -188,6 +196,10 @@ fn create_render_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: frag_uniforms.as_entire_binding(),
             },
         ],
     })
@@ -249,6 +261,7 @@ pub struct SimulationBindGroups {
     current_compute: ComputePhase,
     render_bind_groups: [wgpu::BindGroup; 2],
     render_current: usize,
+    frag_uniforms: wgpu::Buffer,
 }
 
 #[derive(Copy, Clone)]
@@ -354,6 +367,16 @@ impl SimulationBindGroups {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -387,6 +410,13 @@ impl SimulationBindGroups {
             ..Default::default()
         });
 
+        let frag_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fragment uniforms"),
+            size: std::mem::size_of::<GpuFragUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let render_bind_groups = textures.trail_views_pair().map(|trail_view| {
             create_render_bind_group(
                 device,
@@ -394,6 +424,7 @@ impl SimulationBindGroups {
                 textures.particle_sample_view(),
                 trail_view,
                 &render_sampler,
+                &frag_uniforms,
             )
         });
 
@@ -407,6 +438,7 @@ impl SimulationBindGroups {
             current_compute: ComputePhase::Ping,
             render_bind_groups,
             render_current,
+            frag_uniforms,
         }
     }
 
@@ -439,6 +471,10 @@ impl SimulationBindGroups {
     pub fn set_trail_render_index(&mut self, index: usize) {
         debug_assert!(index < self.render_bind_groups.len());
         self.render_current = index;
+    }
+
+    pub fn frag_uniforms(&self) -> &wgpu::Buffer {
+        &self.frag_uniforms
     }
 }
 

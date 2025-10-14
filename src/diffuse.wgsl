@@ -51,8 +51,8 @@ fn main(
 
     var sum = 0.0;
     var count = 0.0;
-    for (var oy = -1; oy <= 1; oy++) {
-        for (var ox = -1; ox <= 1; ox++) {
+    for (var oy = -4; oy < 4; oy++) {
+        for (var ox = -4; ox < 4; ox++) {
             let sample_coord = clamp_coord(center_coord + vec2i(ox, oy), dims_i);
             sum += textureLoad(trail_map_read, sample_coord).x;
             count += 1.0;

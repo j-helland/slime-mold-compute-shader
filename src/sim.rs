@@ -44,8 +44,9 @@ pub struct SensorParams {
 impl Default for SensorParams {
     fn default() -> Self {
         Self {
-            distance: 0.03,
-            angle: Rad(std::f32::consts::PI / 8.0),
+            //distance: 0.005,
+            distance: 0.01,
+            angle: Rad(std::f32::consts::PI / 3.0),
             spread: 0.65,
         }
     }
@@ -61,9 +62,9 @@ pub struct TrailParams {
 impl Default for TrailParams {
     fn default() -> Self {
         Self {
-            deposition: 0.58,
-            diffusion: 0.18,
-            decay: 0.1,
+            deposition: 0.18,
+            diffusion: 0.58,
+            decay: 0.2,
         }
     }
 }
@@ -78,9 +79,9 @@ pub struct ParticleParams {
 impl Default for ParticleParams {
     fn default() -> Self {
         Self {
-            step_size: 2e-4,
-            angular_velocity: 0.05,
-            base_speed: 0.6,
+            step_size: 0.1,
+            angular_velocity: 1.0,
+            base_speed: 1.0,
         }
     }
 }
@@ -139,7 +140,7 @@ pub struct SimulationParameters {
 impl Default for SimulationParameters {
     fn default() -> Self {
         Self {
-            num_particles: 30_000,
+            num_particles: 1_000_000,
             dt: 1.0 / 60.0,
             sensor: SensorParams::default(),
             particle: ParticleParams::default(),
@@ -160,11 +161,11 @@ impl Default for SimulationConfig {
         Self {
             parameters: SimulationParameters::default(),
             texture: TextureSize {
-                width: 1024,
-                height: 1024,
+                width: 4096,
+                height: 2048,
             },
             spawn: ParticleSpawner::Disc {
-                radius: 0.05,
+                radius: 0.1,
                 angular_offset: Rad(0.0),
             },
         }
@@ -209,7 +210,7 @@ fn spawn_disc(num_particles: u32, radius: f32, angular_offset: Rad<f32>) -> Vec<
     for i in 0..num_particles {
         let angle = angular_offset.0 + angular_step * i as f32;
         let noise: f32 = rand_distr::StandardNormal.sample(&mut rng);
-        let heading = Rad(angle + angular_step * 0.5 + noise);
+        let heading = Rad(angle + angular_step * 0.5 + 0.5 * noise);
         let position = vec2(angle.cos(), angle.sin()) * radius;
         particles.push(Particle::new(position, heading, 1.0));
     }
