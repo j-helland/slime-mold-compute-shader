@@ -1,5 +1,9 @@
 #![warn(clippy::pedantic)]
 
+mod gpu_resources;
+mod pipeline;
+mod renderer;
+mod sim;
 mod timer;
 
 use std::{
@@ -7,8 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use color_eyre::eyre::{Context, Result};
-use wgpu::util::DeviceExt;
+use color_eyre::eyre::Result;
 use winit::{
     application::ApplicationHandler,
     event::{KeyEvent, WindowEvent},
@@ -17,311 +20,43 @@ use winit::{
     window::Window,
 };
 
-use crate::timer::timed;
-
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params {
-    dt: f32,
-    speed: f32,
-    pad0: f32,
-    pad1: f32,
-}
-
-const NUM_PARTICLES: u32 = 30_000;
-
-struct Renderer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_format: wgpu::TextureFormat,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl Renderer {
-    async fn new(window: Arc<Window>) -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::default(),
-                force_fallback_adapter: false,
-                compatible_surface: None,
-            })
-            .await
-            .context("Failed to find adapter")?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .context("Failed to create device")?;
-
-        let size = window.inner_size();
-        let surface = instance
-            .create_surface(window)
-            .context("Failed to create surface")?;
-        let surface_capabilities = surface.get_capabilities(&adapter);
-        let surface_format = surface_capabilities
-            .formats
-            .iter()
-            .copied()
-            .find(wgpu::TextureFormat::is_srgb)
-            .unwrap_or(surface_capabilities.formats[0]);
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width: size.width,
-            height: size.height,
-            present_mode: surface_capabilities.present_modes[0],
-            alpha_mode: surface_capabilities.alpha_modes[0],
-            desired_maximum_frame_latency: 2,
-            view_formats: vec![],
-        };
-
-        // Make sure first frame is configured for presentation
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_format,
-            surface_config,
-        })
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            // Could crash with 0 dimensions
-            return;
-        }
-
-        self.surface_config.width = width;
-        self.surface_config.height = height;
-        self.surface.configure(&self.device, &self.surface_config);
-    }
-
-    fn render(&mut self, state: &State) -> Result<(), wgpu::SurfaceError> {
-        let frame = self.surface.get_current_texture()?;
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame encoder"),
-            });
-
-        // compute pass
-        {
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("compute pass"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&state.compute_pipeline);
-            cpass.set_bind_group(0, &state.compute_bg, &[]);
-            let wg = 256u32;
-            let dispatch = NUM_PARTICLES.div_ceil(wg);
-            cpass.dispatch_workgroups(dispatch, 1, 1);
-        }
-
-        // render pass
-        {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("render pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.03,
-                            g: 0.03,
-                            b: 0.05,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            rpass.set_pipeline(&state.render_pipeline);
-            rpass.set_bind_group(0, &state.render_bg, &[]);
-            rpass.draw(0..NUM_PARTICLES, 0..1);
-        }
-
-        self.queue.submit([encoder.finish()]);
-        frame.present();
-
-        Ok(())
-    }
-}
+use crate::{
+    gpu_resources::{SimTextures, SimulationBindGroups, SimulationBuffers},
+    pipeline::SimulationPipelines,
+    renderer::Renderer,
+    sim::{SimulationConfig, SimulationState},
+    timer::timed,
+};
 
 struct State {
-    params: wgpu::Buffer,
-    positions: wgpu::Buffer,
-    compute_bg: wgpu::BindGroup,
-    compute_bgl: wgpu::BindGroupLayout,
-    compute_pipeline: wgpu::ComputePipeline,
-    render_bg: wgpu::BindGroup,
-    render_bgl: wgpu::BindGroupLayout,
-    render_pipeline: wgpu::RenderPipeline,
+    sim: SimulationState,
+    buffers: SimulationBuffers,
+    bind_groups: SimulationBindGroups,
+    pipelines: SimulationPipelines,
+    textures: SimTextures,
     last_frame: Instant,
     time_accum: Duration,
 }
 
 impl State {
     fn new(renderer: &Renderer) -> Self {
-        let device = &renderer.device;
+        let device = renderer.device();
 
-        // data
-        let mut init = Vec::with_capacity(NUM_PARTICLES as usize);
-        for i in 0..NUM_PARTICLES {
-            let t = i as f32 * 0.0003;
-            init.push([t.sin() * 0.5, t.cos() * 0.5]);
-        }
+        let sim = SimulationState::new(SimulationConfig::default());
+        let initial_uniforms = sim.gpu_uniforms();
 
-        let positions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("positions"),
-            contents: bytemuck::cast_slice(&init),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("params uniform"),
-            size: std::mem::size_of::<Params>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // bind groups
-        let compute_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("compute BGL"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let compute_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("compute BG"),
-            layout: &compute_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: positions.as_entire_binding(),
-                },
-            ],
-        });
-
-        let render_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("render BGL"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let render_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render BG"),
-            layout: &render_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: positions.as_entire_binding(),
-            }],
-        });
-
-        // pipelines
-        let sim_shader = device.create_shader_module(wgpu::include_wgsl!("sim.wgsl"));
-        let render_shader = device.create_shader_module(wgpu::include_wgsl!("paint.wgsl"));
-
-        let compute_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("compute PL"),
-                bind_group_layouts: &[&compute_bgl],
-                push_constant_ranges: &[],
-            });
-        let compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("compute pipeline"),
-            layout: Some(&compute_pipeline_layout),
-            module: &sim_shader,
-            entry_point: None,
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
-
-        let render_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render PL"),
-                bind_group_layouts: &[&render_bgl],
-                push_constant_ranges: &[],
-            });
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("render pipeline"),
-            layout: Some(&render_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &render_shader,
-                entry_point: None,
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &render_shader,
-                entry_point: None,
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: renderer.surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::all(),
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::PointList, // one point per vertex
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let buffers = SimulationBuffers::new(device, &sim.particles, &initial_uniforms);
+        let textures = SimTextures::new(device, sim.config.texture);
+        textures.clear(renderer.queue());
+        let bind_groups = SimulationBindGroups::new(device, &buffers, &textures);
+        let pipelines = SimulationPipelines::new(device, &bind_groups, renderer.surface_format());
 
         Self {
-            params,
-            positions,
-            compute_bg,
-            compute_bgl,
-            compute_pipeline,
-            render_bg,
-            render_bgl,
-            render_pipeline,
+            sim,
+            buffers,
+            bind_groups,
+            pipelines,
+            textures,
             last_frame: Instant::now(),
             time_accum: Duration::default(),
         }
@@ -333,13 +68,17 @@ impl State {
         self.last_frame = now;
         self.time_accum += dt;
 
-        let params = Params {
-            dt: self.time_accum.as_secs_f32(),
-            speed: 1.0,
-            pad0: 0.0,
-            pad1: 0.0,
-        };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        let uniforms = self.sim.gpu_uniforms_with_dt(self.time_accum.as_secs_f32());
+        queue.write_buffer(self.buffers.params(), 0, bytemuck::bytes_of(&uniforms));
+
+        self.textures.clear_particle_map(queue);
+    }
+
+    fn rotate_trail_targets(&mut self) {
+        self.textures.swap_trails();
+        let active = self.textures.active_trail_index();
+        self.bind_groups.set_trail_render_index(active);
+        self.bind_groups.swap_compute();
     }
 }
 
@@ -378,7 +117,10 @@ impl ApplicationHandler<State> for App {
             "window init",
             Arc::new(
                 event_loop
-                    .create_window(Window::default_attributes())
+                    .create_window(
+                        Window::default_attributes()
+                            .with_title("🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠🦠")
+                    )
                     .unwrap(),
             )
         );
@@ -414,12 +156,83 @@ impl ApplicationHandler<State> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
             WindowEvent::RedrawRequested => {
-                state.update(&renderer.queue);
-                match renderer.render(state) {
-                    Ok(()) => {}
+                state.update(renderer.queue());
+                match renderer.acquire_frame() {
+                    Ok(frame) => {
+                        let mut encoder = renderer.device().create_command_encoder(
+                            &wgpu::CommandEncoderDescriptor {
+                                label: Some("frame encoder"),
+                            },
+                        );
+
+                        {
+                            let mut cpass =
+                                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                    label: Some("particle integrate pass"),
+                                    timestamp_writes: None,
+                                });
+                            cpass.set_pipeline(state.pipelines.compute_sim());
+                            cpass.set_bind_group(0, state.bind_groups.compute(), &[]);
+                            let wg = 256u32;
+                            let particle_count = state.sim.particles.len() as u32;
+                            let dispatch = particle_count.div_ceil(wg);
+                            cpass.dispatch_workgroups(dispatch, 1, 1);
+                        }
+
+                        {
+                            let mut cpass =
+                                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                    label: Some("trail diffuse pass"),
+                                    timestamp_writes: None,
+                                });
+                            cpass.set_pipeline(state.pipelines.compute_diffuse());
+                            cpass.set_bind_group(0, state.bind_groups.compute(), &[]);
+                            let wg = 256u32;
+                            let tex = state.textures.size();
+                            let texels = tex.width.max(1).saturating_mul(tex.height.max(1));
+                            let dispatch = texels.div_ceil(wg);
+                            cpass.dispatch_workgroups(dispatch, 1, 1);
+                        }
+
+                        state.rotate_trail_targets();
+
+                        {
+                            let mut rpass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("render pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: frame.view(),
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                                r: 0.03,
+                                                g: 0.03,
+                                                b: 0.05,
+                                                a: 1.0,
+                                            }),
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes: None,
+                                    occlusion_query_set: None,
+                                });
+                            rpass.set_pipeline(state.pipelines.render());
+                            rpass.set_bind_group(0, state.bind_groups.render(), &[]);
+                            rpass.draw(0..3, 0..1);
+                        }
+
+                        let command_buffer = encoder.finish();
+                        renderer.submit(frame, [command_buffer]);
+                    }
                     Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                         let size = window.inner_size();
                         renderer.resize(size.width, size.height);
+                    }
+                    Err(wgpu::SurfaceError::OutOfMemory) => {
+                        log::error!("Surface out of memory, shutting down");
+                        event_loop.exit();
                     }
                     Err(e) => {
                         log::error!("Unable to render {e}");
