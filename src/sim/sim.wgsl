@@ -1,8 +1,8 @@
 struct SimUniforms {
+    time_sec: f32,
     dt: f32,
     sensor_distance: f32,
     sensor_angle: f32,
-    sensor_spread: f32,
     step_size: f32,
     angular_velocity: f32,
     base_speed: f32,
@@ -12,8 +12,6 @@ struct SimUniforms {
     texture_width: u32,
     texture_height: u32,
     num_particles: u32,
-    _pad0: u32,
-    _pad1: vec2u,
 };
 
 @group(0) @binding(0) var<uniform> params: SimUniforms;
@@ -37,7 +35,7 @@ fn get_coord(pos: vec2f) -> vec2i {
 }
 
 fn rand(n: f32) -> f32 {
-    return fract(cos(n) * 43758.5453123);
+    return fract(cos(n + params.time_sec) * 43758.5453123);
 }
 
 @compute
@@ -53,6 +51,7 @@ fn main(
     let coord = get_coord(pos);
     var angle = headings[idx];
 
+    // Sense trails
     let sensor_front = pos + vec2f(
         params.sensor_distance * cos(angle),
         params.sensor_distance * sin(angle),
@@ -74,6 +73,7 @@ fn main(
     let trail_left = textureLoad(trail_map_read, sensor_left_i).x;
     let trail_right = textureLoad(trail_map_read, sensor_right_i).x;
 
+    // Turn particles towards trails
     if trail_front < trail_left && trail_front < trail_right {
         let angle_delta = params.angular_velocity;
         if rand(angle) < 0.5 {
@@ -88,12 +88,16 @@ fn main(
     }
 
     var pos_new = pos + params.dt * params.base_speed * params.step_size * vec2f(cos(angle), sin(angle));
+
+    // Wrap screen
     if pos_new.x > 1.0 { pos_new.x = -1.0; }
     if pos_new.x < -1.0 { pos_new.x = 1.0; }
     if pos_new.y > 1.0 { pos_new.y = -1.0; }
     if pos_new.y < -1.0 { pos_new.y = 1.0; }
-    let coord_new = get_coord(pos_new);
 
+    // Write. 
+    // NOTE: Deposition happens in the diffusion shader
+    let coord_new = get_coord(pos_new);
     let particle_new = textureLoad(particle_map, coord_new).x;
     textureStore(particle_map, coord_new, vec4f(particle_new + 1.0));
 

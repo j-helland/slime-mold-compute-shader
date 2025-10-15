@@ -1,8 +1,8 @@
 struct SimUniforms {
+    time_sec: f32,
     dt: f32,
     sensor_distance: f32,
     sensor_angle: f32,
-    sensor_spread: f32,
     step_size: f32,
     angular_velocity: f32,
     base_speed: f32,
@@ -12,8 +12,6 @@ struct SimUniforms {
     texture_width: u32,
     texture_height: u32,
     num_particles: u32,
-    _pad0: u32,
-    _pad1: vec2u,
 };
 
 @group(0) @binding(0) var<uniform> params: SimUniforms;
@@ -51,8 +49,8 @@ fn main(
 
     var sum = 0.0;
     var count = 0.0;
-    for (var oy = -4; oy < 4; oy++) {
-        for (var ox = -4; ox < 4; ox++) {
+    for (var oy = -4; oy <= 4; oy++) {
+        for (var ox = -4; ox <= 4; ox++) {
             let sample_coord = clamp_coord(center_coord + vec2i(ox, oy), dims_i);
             sum += textureLoad(trail_map_read, sample_coord).x;
             count += 1.0;

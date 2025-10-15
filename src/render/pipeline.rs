@@ -1,4 +1,4 @@
-use crate::gpu_resources::SimulationBindGroups;
+use crate::render::gpu_resources::SimulationBindGroups;
 
 pub struct SimulationPipelines {
     compute_sim: wgpu::ComputePipeline,
@@ -12,9 +12,11 @@ impl SimulationPipelines {
         bind_groups: &SimulationBindGroups,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
-        let sim_shader = device.create_shader_module(wgpu::include_wgsl!("sim.wgsl"));
-        let diffuse_shader = device.create_shader_module(wgpu::include_wgsl!("diffuse.wgsl"));
-        let render_shader = device.create_shader_module(wgpu::include_wgsl!("paint.wgsl"));
+        let sim_shader = device.create_shader_module(wgpu::include_wgsl!("../sim/sim.wgsl"));
+        let diffuse_shader =
+            device.create_shader_module(wgpu::include_wgsl!("../sim/diffuse.wgsl"));
+        let render_shader =
+            device.create_shader_module(wgpu::include_wgsl!("../render/paint.wgsl"));
 
         let compute_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

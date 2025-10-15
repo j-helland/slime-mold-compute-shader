@@ -84,10 +84,6 @@ impl Renderer {
         self.surface_format
     }
 
-    pub fn surface_size(&self) -> (u32, u32) {
-        (self.surface_config.width, self.surface_config.height)
-    }
-
     pub fn acquire_frame(&mut self) -> Result<RenderFrame, wgpu::SurfaceError> {
         let surface_texture = self.surface.get_current_texture()?;
         let view = surface_texture

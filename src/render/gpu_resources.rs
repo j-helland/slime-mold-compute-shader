@@ -1,12 +1,61 @@
+use std::time::Duration;
+
 use wgpu::util::DeviceExt;
 
-use crate::sim::{GpuSimUniforms, Particle, TextureSize};
+use crate::sim::{
+    config::{SimulationParameters, TextureSize},
+    particle::Particle,
+};
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuSimUniforms {
+    pub time_sec: f32,
+    pub dt: f32,
+    pub sensor_distance: f32,
+    pub sensor_angle: f32,
+    pub step_size: f32,
+    pub angular_velocity: f32,
+    pub base_speed: f32,
+    pub deposition: f32,
+    pub diffusion: f32,
+    pub decay: f32,
+    pub texture_width: u32,
+    pub texture_height: u32,
+    pub num_particles: u32,
+
+    // 16-byte alignment for WGSL
+    pub _pad_align_16: [u32; 3],
+}
+
+impl GpuSimUniforms {
+    pub fn from(time: Duration, params: &SimulationParameters, texture: TextureSize) -> Self {
+        Self {
+            time_sec: time.as_secs_f32(),
+            dt: params.dt,
+            sensor_distance: params.sensor.distance,
+            sensor_angle: params.sensor.angle.0,
+            step_size: params.particle.step_size,
+            angular_velocity: params.particle.angular_velocity,
+            base_speed: params.particle.base_speed,
+            deposition: params.trail.deposition,
+            diffusion: params.trail.diffusion,
+            decay: params.trail.decay,
+            texture_width: texture.width,
+            texture_height: texture.height,
+            num_particles: params.num_particles,
+            _pad_align_16: Default::default(),
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuFragUniforms {
     pub time_sec: f32,
-    pub _pad: [f32; 3],
+
+    // 16-byte alignment for WGSL
+    pub _pad_align_16: [f32; 3],
 }
 
 pub const PARTICLE_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -205,6 +254,160 @@ fn create_render_bind_group(
     })
 }
 
+fn create_compute_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("compute bind group layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::ReadWrite,
+                    format: PARTICLE_MAP_FORMAT,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::ReadOnly,
+                    format: TRAIL_MAP_FORMAT,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: TRAIL_MAP_FORMAT,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_render_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("render bind group layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_render_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("particle map sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    })
+}
+
+fn create_frag_uniform_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fragment uniforms"),
+        size: std::mem::size_of::<GpuFragUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn create_render_bind_groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    particle_view: &wgpu::TextureView,
+    trail_views: [&wgpu::TextureView; 2],
+    sampler: &wgpu::Sampler,
+    frag_uniforms: &wgpu::Buffer,
+) -> [wgpu::BindGroup; 2] {
+    trail_views.map(|trail_view| {
+        create_render_bind_group(
+            device,
+            layout,
+            particle_view,
+            trail_view,
+            sampler,
+            frag_uniforms,
+        )
+    })
+}
+
 pub struct SimulationBuffers {
     params: wgpu::Buffer,
     positions: wgpu::Buffer,
@@ -272,117 +475,12 @@ enum ComputePhase {
 
 impl SimulationBindGroups {
     pub fn new(device: &wgpu::Device, buffers: &SimulationBuffers, textures: &SimTextures) -> Self {
-        let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("compute bind group layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::ReadWrite,
-                        format: PARTICLE_MAP_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::ReadOnly,
-                        format: TRAIL_MAP_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: TRAIL_MAP_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let render_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("render bind group layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
+        let compute_layout = create_compute_bind_group_layout(device);
+        let render_layout = create_render_bind_group_layout(device);
 
         let [trail_a, trail_b] = textures.trail_views_pair();
 
-        let compute_ping = create_compute_bind_group(
+        let compute_ab_bg = create_compute_bind_group(
             device,
             &compute_layout,
             buffers,
@@ -390,7 +488,7 @@ impl SimulationBindGroups {
             trail_a,
             trail_b,
         );
-        let compute_pong = create_compute_bind_group(
+        let compute_ba_bg = create_compute_bind_group(
             device,
             &compute_layout,
             buffers,
@@ -399,42 +497,24 @@ impl SimulationBindGroups {
             trail_a,
         );
 
-        let render_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("particle map sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let frag_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fragment uniforms"),
-            size: std::mem::size_of::<GpuFragUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let render_bind_groups = textures.trail_views_pair().map(|trail_view| {
-            create_render_bind_group(
-                device,
-                &render_layout,
-                textures.particle_sample_view(),
-                trail_view,
-                &render_sampler,
-                &frag_uniforms,
-            )
-        });
+        let render_sampler = create_render_sampler(device);
+        let frag_uniforms = create_frag_uniform_buffer(device);
+        let render_bind_groups = create_render_bind_groups(
+            device,
+            &render_layout,
+            textures.particle_sample_view(),
+            textures.trail_views_pair(),
+            &render_sampler,
+            &frag_uniforms,
+        );
 
         let render_current = textures.active_trail_index();
 
         Self {
             compute_layout,
             render_layout,
-            compute_ping,
-            compute_pong,
+            compute_ping: compute_ab_bg,
+            compute_pong: compute_ba_bg,
             current_compute: ComputePhase::Ping,
             render_bind_groups,
             render_current,
