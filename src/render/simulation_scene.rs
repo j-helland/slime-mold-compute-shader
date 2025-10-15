@@ -20,12 +20,12 @@ pub struct SimulationScene {
 }
 
 impl SimulationScene {
-    pub fn new(renderer: &Renderer) -> Self {
+    pub fn new(config: SimulationConfig, renderer: &Renderer) -> Self {
         let device = renderer.device();
         let queue = renderer.queue();
 
         let time = Duration::default();
-        let sim = SimulationState::new(SimulationConfig::default());
+        let sim = SimulationState::new(config);
         let initial_uniforms = sim.to_gpu_uniforms(time);
 
         let buffers = SimulationBuffers::new(device, &sim.particles, &initial_uniforms);
@@ -34,7 +34,7 @@ impl SimulationScene {
         let bind_groups = SimulationBindGroups::new(device, &buffers, &textures);
         let initial_frag_uniforms = GpuFragUniforms {
             time_sec: time.as_secs_f32(),
-            _pad_align_16: [0.0; 3],
+            _pad_align_16: Default::default(),
         };
         queue.write_buffer(
             bind_groups.frag_uniforms(),
@@ -52,6 +52,29 @@ impl SimulationScene {
             last_frame: Instant::now(),
             time_accum: Duration::default(),
         }
+    }
+
+    /// Resume the simulation, keeping the underlying GPU buffers to avoid losing simulation state.
+    pub fn resume(&mut self, renderer: &Renderer) {
+        let device = renderer.device();
+        let queue = renderer.queue();
+
+        self.textures = SimTextures::new(device, self.sim.config.texture);
+        self.textures.clear(queue);
+
+        self.bind_groups = SimulationBindGroups::new(device, &self.buffers, &self.textures);
+        let frag_uniforms = GpuFragUniforms {
+            time_sec: self.time_accum.as_secs_f32(),
+            _pad_align_16: Default::default(),
+        };
+        queue.write_buffer(
+            self.bind_groups.frag_uniforms(),
+            0,
+            bytemuck::bytes_of(&frag_uniforms),
+        );
+
+        self.pipelines =
+            SimulationPipelines::new(device, &self.bind_groups, renderer.surface_format());
     }
 
     pub fn step_simulation(&mut self, queue: &wgpu::Queue) {

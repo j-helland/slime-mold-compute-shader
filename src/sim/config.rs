@@ -58,7 +58,7 @@ pub struct SimulationParameters {
 impl Default for SimulationParameters {
     fn default() -> Self {
         Self {
-            num_particles: 1_000_000,
+            num_particles: 10_000_000,
             dt: 1.0 / 60.0,
             sensor: SensorParams::default(),
             particle: ParticleParams::default(),

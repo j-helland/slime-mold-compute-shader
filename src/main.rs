@@ -21,6 +21,7 @@ use winit::{
 
 use crate::{
     render::{renderer::Renderer, simulation_scene::SimulationScene},
+    sim::config::SimulationConfig,
     timer::timed,
 };
 
@@ -71,13 +72,17 @@ impl ApplicationHandler<()> for App {
             "renderer init",
             Some(pollster::block_on(Renderer::new(window.clone())).unwrap())
         );
+
+        let sim_config = SimulationConfig::default();
         self.scene = timed!(
             "sim scene init",
-            self.renderer.as_ref().map(SimulationScene::new)
+            self.renderer
+                .as_ref()
+                .map(|r| SimulationScene::new(sim_config, r))
         );
+
         self.next_frame = Instant::now();
         self.frame_time = Duration::default();
-
         window.request_redraw();
         self.window = Some(window);
     }
@@ -105,8 +110,10 @@ impl ApplicationHandler<()> for App {
                 match scene.draw(renderer) {
                     Ok(()) => {}
                     Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                        log::warn!("Surface lost or outdated, resuming...");
                         let size = window.inner_size();
                         renderer.resize(size.width, size.height);
+                        timed!("scene resumed", scene.resume(renderer));
                     }
                     Err(wgpu::SurfaceError::OutOfMemory) => {
                         log::error!("Surface out of memory, shutting down");
