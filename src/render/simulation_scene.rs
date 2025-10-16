@@ -6,7 +6,7 @@ use crate::{
         pipeline::SimulationPipelines,
         renderer::{RenderFrame, Renderer},
     },
-    sim::config::{SimulationConfig, SimulationState},
+    sim::config::{AttractorMode, SimulationConfig, SimulationState},
     ui::UiSettings,
 };
 
@@ -90,6 +90,19 @@ impl SimulationScene {
         self.sim.config.parameters.particle.step_size = settings.particle_step_size;
         self.sim.config.parameters.particle.angular_velocity = settings.particle_angular_velocity;
         self.sim.config.parameters.particle.base_speed = settings.particle_base_speed;
+    }
+
+    pub fn set_attractor(&mut self, attractor: [f32; 2]) {
+        self.sim.attractor.is_active = true;
+        self.sim.attractor.position = attractor;
+    }
+
+    pub fn disable_attractor(&mut self) {
+        self.sim.attractor.is_active = false;
+    }
+
+    pub fn set_attractor_mode(&mut self, mode: AttractorMode) {
+        self.sim.attractor.mode = mode;
     }
 
     pub fn step_simulation(&mut self, queue: &wgpu::Queue) {

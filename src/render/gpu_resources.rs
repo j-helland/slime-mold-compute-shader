@@ -3,7 +3,7 @@ use std::time::Duration;
 use wgpu::util::DeviceExt;
 
 use crate::sim::{
-    config::{SimulationParameters, TextureSize},
+    config::{AttractorState, SimulationParameters, TextureSize},
     particle::Particle,
 };
 
@@ -24,12 +24,19 @@ pub struct GpuSimUniforms {
     pub texture_height: u32,
     pub num_particles: u32,
 
-    // 16-byte alignment for WGSL
-    pub _pad_align_16: [u32; 3],
+    // There must be a better way...
+    _pad_align_16: [f32; 3],
+
+    pub attractor: [f32; 4],
 }
 
 impl GpuSimUniforms {
-    pub fn from(time: Duration, params: &SimulationParameters, texture: TextureSize) -> Self {
+    pub fn from(
+        time: Duration,
+        params: &SimulationParameters,
+        attractor: &AttractorState,
+        texture: TextureSize,
+    ) -> Self {
         Self {
             time_sec: time.as_secs_f32(),
             dt: params.dt,
@@ -45,6 +52,7 @@ impl GpuSimUniforms {
             texture_height: texture.height,
             num_particles: params.num_particles,
             _pad_align_16: Default::default(),
+            attractor: attractor.to_gpu_uniforms(),
         }
     }
 }
@@ -57,9 +65,6 @@ pub struct GpuFragUniforms {
     // 16-byte alignment for WGSL
     pub _pad_align_16: [f32; 3],
 }
-
-pub const PARTICLE_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-pub const TRAIL_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 pub struct SimTextures {
     size: TextureSize,
@@ -96,15 +101,22 @@ impl TrailLayer {
 }
 
 impl SimTextures {
+    const PARTICLE_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+    const TRAIL_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+
     pub fn new(device: &wgpu::Device, size: TextureSize) -> Self {
-        let (particle_texture, particle_view) =
-            create_storage_texture(device, "particle occupancy map", size, PARTICLE_MAP_FORMAT);
+        let (particle_texture, particle_view) = create_storage_texture(
+            device,
+            "particle occupancy map",
+            size,
+            Self::PARTICLE_MAP_FORMAT,
+        );
         let particle_sample_view =
             particle_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let trail_layers = [
-            TrailLayer::new(device, "trail map A", size, TRAIL_MAP_FORMAT),
-            TrailLayer::new(device, "trail map B", size, TRAIL_MAP_FORMAT),
+            TrailLayer::new(device, "trail map A", size, Self::TRAIL_MAP_FORMAT),
+            TrailLayer::new(device, "trail map B", size, Self::TRAIL_MAP_FORMAT),
         ];
 
         Self {
@@ -293,7 +305,7 @@ fn create_compute_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLay
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::StorageTexture {
                     access: wgpu::StorageTextureAccess::ReadWrite,
-                    format: PARTICLE_MAP_FORMAT,
+                    format: SimTextures::PARTICLE_MAP_FORMAT,
                     view_dimension: wgpu::TextureViewDimension::D2,
                 },
                 count: None,
@@ -303,7 +315,7 @@ fn create_compute_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLay
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::StorageTexture {
                     access: wgpu::StorageTextureAccess::ReadOnly,
-                    format: TRAIL_MAP_FORMAT,
+                    format: SimTextures::TRAIL_MAP_FORMAT,
                     view_dimension: wgpu::TextureViewDimension::D2,
                 },
                 count: None,
@@ -313,7 +325,7 @@ fn create_compute_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLay
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::StorageTexture {
                     access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: TRAIL_MAP_FORMAT,
+                    format: SimTextures::TRAIL_MAP_FORMAT,
                     view_dimension: wgpu::TextureViewDimension::D2,
                 },
                 count: None,

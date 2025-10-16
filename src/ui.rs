@@ -60,6 +60,10 @@ impl UiState {
         self.settings.is_visible ^= true;
     }
 
+    pub fn is_pointer_over_ui(&self) -> bool {
+        self.egui_renderer.context().is_pointer_over_area()
+    }
+
     pub fn handle_input(&mut self, window: &Window, event: &WindowEvent) {
         // Close the UI panel if user clicks off.
         if let WindowEvent::MouseInput {

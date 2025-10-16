@@ -14,7 +14,8 @@ use color_eyre::eyre::Result;
 use env_logger::Env;
 use winit::{
     application::ApplicationHandler,
-    event::{KeyEvent, WindowEvent},
+    dpi::PhysicalPosition,
+    event::{KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::Window,
@@ -34,6 +35,8 @@ pub struct App {
     renderer: Option<Renderer>,
     next_frame: Instant,
     frame_time: Duration,
+    cursor_position: PhysicalPosition<f64>,
+    is_attractor_active: bool,
 }
 
 impl App {
@@ -45,6 +48,8 @@ impl App {
             renderer: None,
             next_frame: Instant::now(),
             frame_time: Duration::from_micros(16_667), // ~60Hz
+            cursor_position: PhysicalPosition::default(),
+            is_attractor_active: false,
         }
     }
 
@@ -82,6 +87,19 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Assume window dimensions are positive
+    fn cursor_position_to_ndc(window: &Window, position: PhysicalPosition<f64>) -> [f32; 2] {
+        let size = window.inner_size();
+
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let x = (position.x as f32 / size.width as f32).clamp(0.0, 1.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let y = (position.y as f32 / size.height as f32).clamp(0.0, 1.0);
+
+        // NOTE: y sign is flipped
+        [x * 2.0 - 1.0, -y * 2.0 + 1.0]
     }
 }
 
@@ -122,6 +140,8 @@ impl ApplicationHandler<()> for App {
         self.frame_time = Duration::default();
         window.request_redraw();
         self.window = Some(window);
+        self.cursor_position = PhysicalPosition::default();
+        self.is_attractor_active = false;
     }
 
     fn window_event(
@@ -151,13 +171,49 @@ impl ApplicationHandler<()> for App {
         ui_state.handle_input(window, &event);
 
         match event {
+            // User input
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_position = position;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                // Cursor out of window
+                self.is_attractor_active = false;
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                // Only activate the attractor when the mouse is pressed AND not in a UI panel.
+                self.is_attractor_active = (button == MouseButton::Left
+                    || button == MouseButton::Right)
+                    && state.is_pressed()
+                    && !ui_state.is_pointer_over_ui();
+
+                if self.is_attractor_active {
+                    scene.set_attractor_mode(match button {
+                        MouseButton::Left => sim::config::AttractorMode::Repulse,
+                        MouseButton::Right => sim::config::AttractorMode::Attract,
+                        _ => unreachable!(),
+                    });
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key_event(event_loop, &event),
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
+
+            // Simulation and rendering
             WindowEvent::RedrawRequested => {
+                //==================================================
+                // Simulate
+                //==================================================
+                if self.is_attractor_active {
+                    let ndc = Self::cursor_position_to_ndc(window, self.cursor_position);
+                    scene.set_attractor(ndc);
+                } else {
+                    scene.disable_attractor();
+                }
+
                 scene.sync_ui_settings(&ui_state.settings);
                 scene.step_simulation(renderer.queue());
 
+                //==================================================
+                // Draw
+                //==================================================
                 let frame = match renderer.acquire_frame() {
                     Ok(frame) => frame,
                     Err(err) => {
@@ -183,6 +239,9 @@ impl ApplicationHandler<()> for App {
                 renderer.submit(frame, [encoder.finish()]);
                 self.next_frame += self.frame_time;
             }
+
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
             _ => {}
         }
     }

@@ -10,16 +10,72 @@ use crate::{
 pub struct SimulationState {
     pub config: SimulationConfig,
     pub particles: Vec<Particle>,
+    pub attractor: AttractorState,
 }
 
 impl SimulationState {
     pub fn new(config: SimulationConfig) -> Self {
         let particles = config.spawn.spawn(config.parameters.num_particles);
-        Self { config, particles }
+        Self {
+            config,
+            particles,
+            attractor: AttractorState::default(),
+        }
     }
 
     pub fn to_gpu_uniforms(&self, time: Duration) -> GpuSimUniforms {
-        GpuSimUniforms::from(time, &self.config.parameters, self.config.texture)
+        GpuSimUniforms::from(
+            time,
+            &self.config.parameters,
+            &self.attractor,
+            self.config.texture,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AttractorMode {
+    Attract,
+    Repulse,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttractorState {
+    pub is_active: bool,
+    pub position: [f32; 2],
+    pub strength: f32,
+    pub mode: AttractorMode,
+}
+
+impl Default for AttractorState {
+    fn default() -> Self {
+        Self {
+            is_active: false,
+            position: Default::default(),
+            strength: 0.5,
+            mode: AttractorMode::Repulse,
+        }
+    }
+}
+
+impl AttractorState {
+    pub fn to_gpu_uniforms(&self) -> [f32; 4] {
+        const IS_ACTIVE_MARKER: f32 = 1.0;
+
+        if !self.is_active {
+            return Default::default();
+        }
+
+        let strength = match self.mode {
+            AttractorMode::Repulse => -self.strength,
+            AttractorMode::Attract => self.strength,
+        };
+        [
+            self.position[0],
+            self.position[1],
+            strength,
+            IS_ACTIVE_MARKER,
+        ]
     }
 }
 

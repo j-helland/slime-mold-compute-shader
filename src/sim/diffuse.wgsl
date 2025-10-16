@@ -12,6 +12,7 @@ struct SimUniforms {
     texture_width: u32,
     texture_height: u32,
     num_particles: u32,
+    attractor: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> params: SimUniforms;

@@ -12,6 +12,7 @@ struct SimUniforms {
     texture_width: u32,
     texture_height: u32,
     num_particles: u32,
+    attractor: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> params: SimUniforms;
@@ -36,6 +37,24 @@ fn get_coord(pos: vec2f) -> vec2i {
 
 fn rand(n: f32) -> f32 {
     return fract(cos(n + params.time_sec) * 43758.5453123);
+}
+
+fn attractor_force(pos: vec2f) -> vec2f {
+    if params.attractor.w < 0.5 {
+        return vec2f(0.0, 0.0);
+    }
+
+    let dir = params.attractor.xy - pos;
+    let dist = length(dir);
+    if dist < 1e-4 {
+        return vec2f(0.0, 0.0);
+    }
+
+    // Radial basis function to determine the zone of attraction.
+    let strength = params.attractor.z * exp(-5.0 * dist);
+
+    let direction = dir / dist;
+    return direction * strength;
 }
 
 @compute
@@ -89,7 +108,11 @@ fn main(
 
     var pos_new = pos + params.dt * params.base_speed * params.step_size * vec2f(cos(angle), sin(angle));
 
-    // Wrap screen
+    // Apply attraction / repulsion forces from user-input.
+    let attraction = attractor_force(pos);
+    pos_new += params.dt * attraction;
+
+    // Wrap screen: topologically a torus.
     if pos_new.x > 1.0 { pos_new.x = -1.0; }
     if pos_new.x < -1.0 { pos_new.x = 1.0; }
     if pos_new.y > 1.0 { pos_new.y = -1.0; }
