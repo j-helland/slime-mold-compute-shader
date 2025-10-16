@@ -7,6 +7,7 @@ use crate::{
         renderer::{RenderFrame, Renderer},
     },
     sim::config::{SimulationConfig, SimulationState},
+    ui::UiSettings,
 };
 
 pub struct SimulationScene {
@@ -75,6 +76,20 @@ impl SimulationScene {
 
         self.pipelines =
             SimulationPipelines::new(device, &self.bind_groups, renderer.surface_format());
+    }
+
+    pub fn sync_ui_settings(&mut self, settings: &UiSettings) {
+        self.sim.config.parameters.sensor.distance = settings.sensor_distance;
+        self.sim.config.parameters.sensor.angle =
+            cgmath::Rad(std::f32::consts::PI / settings.sensor_angle_pi_divisor);
+
+        self.sim.config.parameters.trail.deposition = settings.trail_deposition;
+        self.sim.config.parameters.trail.diffusion = settings.trail_diffusion;
+        self.sim.config.parameters.trail.decay = settings.trail_decay;
+
+        self.sim.config.parameters.particle.step_size = settings.particle_step_size;
+        self.sim.config.parameters.particle.angular_velocity = settings.particle_angular_velocity;
+        self.sim.config.parameters.particle.base_speed = settings.particle_base_speed;
     }
 
     pub fn step_simulation(&mut self, queue: &wgpu::Queue) {

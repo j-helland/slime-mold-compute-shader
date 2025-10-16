@@ -58,7 +58,7 @@ pub struct SimulationParameters {
 impl Default for SimulationParameters {
     fn default() -> Self {
         Self {
-            num_particles: 10_000_000,
+            num_particles: 1_000_000,
             dt: 1.0 / 60.0,
             sensor: SensorParams::default(),
             particle: ParticleParams::default(),
@@ -76,7 +76,6 @@ pub struct SensorParams {
 impl Default for SensorParams {
     fn default() -> Self {
         Self {
-            //distance: 0.005,
             distance: 0.01,
             angle: Rad(std::f32::consts::PI / 3.0),
         }

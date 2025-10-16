@@ -11,7 +11,6 @@ use std::{
 };
 
 use color_eyre::eyre::Result;
-use egui_wgpu::ScreenDescriptor;
 use env_logger::Env;
 use winit::{
     application::ApplicationHandler,
@@ -25,22 +24,13 @@ use crate::{
     render::{renderer::Renderer, simulation_scene::SimulationScene},
     sim::config::SimulationConfig,
     timer::timed,
-    ui::EguiRenderer,
+    ui::{EguiRenderer, UiState},
 };
-
-fn handle_key_event(event_loop: &ActiveEventLoop, event: &KeyEvent) {
-    if let PhysicalKey::Code(code) = event.physical_key {
-        match (code, event.state.is_pressed()) {
-            (KeyCode::Escape, true) => event_loop.exit(),
-            _ => {}
-        }
-    }
-}
 
 pub struct App {
     window: Option<Arc<Window>>,
     scene: Option<SimulationScene>,
-    egui_renderer: Option<EguiRenderer>,
+    ui_state: Option<UiState>,
     renderer: Option<Renderer>,
     next_frame: Instant,
     frame_time: Duration,
@@ -51,7 +41,7 @@ impl App {
         Self {
             window: None,
             scene: None,
-            egui_renderer: None,
+            ui_state: None,
             renderer: None,
             next_frame: Instant::now(),
             frame_time: Duration::from_micros(16_667), // ~60Hz
@@ -79,6 +69,20 @@ impl App {
             e => log::error!("Unable to render {e}"),
         }
     }
+
+    fn handle_key_event(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
+        if let PhysicalKey::Code(code) = event.physical_key {
+            match (code, event.state.is_pressed()) {
+                (KeyCode::Escape, true) => event_loop.exit(),
+                (KeyCode::Space, true) => {
+                    if let Some(ui) = &mut self.ui_state {
+                        ui.toggle_active();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl ApplicationHandler<()> for App {
@@ -104,7 +108,7 @@ impl ApplicationHandler<()> for App {
             EguiRenderer::new(renderer.device(), &window, renderer.surface_format())
         );
         self.renderer = Some(renderer);
-        self.egui_renderer = Some(egui_renderer);
+        self.ui_state = Some(UiState::new(egui_renderer));
 
         let sim_config = SimulationConfig::default();
         self.scene = timed!(
@@ -139,18 +143,19 @@ impl ApplicationHandler<()> for App {
             log::warn!("renderer is None, skipping window event {event:?}");
             return;
         };
-        let Some(egui_renderer) = &mut self.egui_renderer else {
-            log::warn!("egui_renderer is None, skipping window event {event:?}");
+        let Some(ui_state) = &mut self.ui_state else {
+            log::warn!("ui_state is None, skipping window event {event:?}");
             return;
         };
 
-        egui_renderer.handle_input(window, &event);
+        ui_state.handle_input(window, &event);
 
         match event {
-            WindowEvent::KeyboardInput { event, .. } => handle_key_event(event_loop, &event),
+            WindowEvent::KeyboardInput { event, .. } => self.handle_key_event(event_loop, &event),
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
             WindowEvent::RedrawRequested => {
+                scene.sync_ui_settings(&ui_state.settings);
                 scene.step_simulation(renderer.queue());
 
                 let frame = match renderer.acquire_frame() {
@@ -169,29 +174,10 @@ impl ApplicationHandler<()> for App {
 
                 scene.draw(&frame, &mut encoder);
 
-                // UI pass
-                {
-                    egui_renderer.begin_frame(window);
-
-                    egui::Window::new("Hello").show(egui_renderer.context(), |ui| {
-                        ui.label("Label");
-                    });
-
-                    let size = window.inner_size();
-                    egui_renderer
-                        .end_frame_and_draw(
-                            renderer.device(),
-                            renderer.queue(),
-                            &mut encoder,
-                            window,
-                            frame.view(),
-                            &ScreenDescriptor {
-                                size_in_pixels: [size.width, size.height],
-                                pixels_per_point: window.scale_factor() as f32,
-                            },
-                        )
-                        .expect("Failed to end egui frame");
-                }
+                // Always do UI last. It should be an overlay.
+                ui_state
+                    .draw(&mut encoder, window, &frame, renderer)
+                    .expect("Failed to draw UI");
 
                 // finalize the frame
                 renderer.submit(frame, [encoder.finish()]);
