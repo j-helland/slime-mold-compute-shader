@@ -4,7 +4,7 @@ use crate::{
     render::{
         gpu_resources::{GpuFragUniforms, SimTextures, SimulationBindGroups, SimulationBuffers},
         pipeline::SimulationPipelines,
-        renderer::Renderer,
+        renderer::{RenderFrame, Renderer},
     },
     sim::config::{SimulationConfig, SimulationState},
 };
@@ -104,26 +104,14 @@ impl SimulationScene {
         );
     }
 
-    pub fn draw(&mut self, renderer: &mut Renderer) -> Result<(), wgpu::SurfaceError> {
-        let frame = renderer.acquire_frame()?;
-        let mut encoder =
-            renderer
-                .device()
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("frame encoder"),
-                });
+    pub fn draw(&mut self, frame: &RenderFrame, encoder: &mut wgpu::CommandEncoder) {
+        self.encode_simulation_pass(encoder);
+        self.encode_diffuse_pass(encoder);
 
-        self.encode_simulation_pass(&mut encoder);
-        self.encode_diffuse_pass(&mut encoder);
-
+        // Swap write/read buffers now that simulation pass is done.
         self.rotate_trail_targets();
 
-        self.encode_render_pass(&mut encoder, frame.view());
-
-        let command_buffer = encoder.finish();
-        renderer.submit(frame, [command_buffer]);
-
-        Ok(())
+        self.encode_render_pass(encoder, frame.view());
     }
 
     fn encode_simulation_pass(&self, encoder: &mut wgpu::CommandEncoder) {

@@ -3,6 +3,7 @@
 mod render;
 mod sim;
 mod timer;
+mod ui;
 
 use std::{
     sync::Arc,
@@ -10,6 +11,7 @@ use std::{
 };
 
 use color_eyre::eyre::Result;
+use egui_wgpu::ScreenDescriptor;
 use env_logger::Env;
 use winit::{
     application::ApplicationHandler,
@@ -23,6 +25,7 @@ use crate::{
     render::{renderer::Renderer, simulation_scene::SimulationScene},
     sim::config::SimulationConfig,
     timer::timed,
+    ui::EguiRenderer,
 };
 
 fn handle_key_event(event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -37,6 +40,7 @@ fn handle_key_event(event_loop: &ActiveEventLoop, event: &KeyEvent) {
 pub struct App {
     window: Option<Arc<Window>>,
     scene: Option<SimulationScene>,
+    egui_renderer: Option<EguiRenderer>,
     renderer: Option<Renderer>,
     next_frame: Instant,
     frame_time: Duration,
@@ -47,9 +51,32 @@ impl App {
         Self {
             window: None,
             scene: None,
+            egui_renderer: None,
             renderer: None,
             next_frame: Instant::now(),
             frame_time: Duration::from_micros(16_667), // ~60Hz
+        }
+    }
+
+    fn handle_frame_err(
+        event_loop: &ActiveEventLoop,
+        renderer: &mut Renderer,
+        window: &Window,
+        scene: &mut SimulationScene,
+        err: wgpu::SurfaceError,
+    ) {
+        match err {
+            wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated => {
+                log::warn!("Surface lost or outdated, resuming...");
+                let size = window.inner_size();
+                renderer.resize(size.width, size.height);
+                timed!("scene resumed", scene.resume(renderer));
+            }
+            wgpu::SurfaceError::OutOfMemory => {
+                log::error!("Surface out of memory, shutting down");
+                event_loop.exit();
+            }
+            e => log::error!("Unable to render {e}"),
         }
     }
 }
@@ -68,10 +95,16 @@ impl ApplicationHandler<()> for App {
             )
         );
 
-        self.renderer = timed!(
+        let renderer = timed!(
             "renderer init",
-            Some(pollster::block_on(Renderer::new(window.clone())).unwrap())
+            pollster::block_on(Renderer::new(window.clone())).unwrap()
         );
+        let egui_renderer = timed!(
+            "egui renderer init",
+            EguiRenderer::new(renderer.device(), &window, renderer.surface_format())
+        );
+        self.renderer = Some(renderer);
+        self.egui_renderer = Some(egui_renderer);
 
         let sim_config = SimulationConfig::default();
         self.scene = timed!(
@@ -93,13 +126,25 @@ impl ApplicationHandler<()> for App {
         _window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
-        let Some(window) = &self.window else { return };
+        // TODO(jwh): Lazy init leads to stupid code like this
+        let Some(window) = &self.window else {
+            log::warn!("scene is None, skipping window event {event:?}");
+            return;
+        };
         let Some(scene) = &mut self.scene else {
+            log::warn!("scene is None, skipping window event {event:?}");
             return;
         };
         let Some(renderer) = &mut self.renderer else {
+            log::warn!("renderer is None, skipping window event {event:?}");
             return;
         };
+        let Some(egui_renderer) = &mut self.egui_renderer else {
+            log::warn!("egui_renderer is None, skipping window event {event:?}");
+            return;
+        };
+
+        egui_renderer.handle_input(window, &event);
 
         match event {
             WindowEvent::KeyboardInput { event, .. } => handle_key_event(event_loop, &event),
@@ -107,22 +152,49 @@ impl ApplicationHandler<()> for App {
             WindowEvent::Resized(size) => renderer.resize(size.width, size.height),
             WindowEvent::RedrawRequested => {
                 scene.step_simulation(renderer.queue());
-                match scene.draw(renderer) {
-                    Ok(()) => {}
-                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                        log::warn!("Surface lost or outdated, resuming...");
-                        let size = window.inner_size();
-                        renderer.resize(size.width, size.height);
-                        timed!("scene resumed", scene.resume(renderer));
+
+                let frame = match renderer.acquire_frame() {
+                    Ok(frame) => frame,
+                    Err(err) => {
+                        Self::handle_frame_err(event_loop, renderer, window, scene, err);
+                        return;
                     }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        log::error!("Surface out of memory, shutting down");
-                        event_loop.exit();
-                    }
-                    Err(e) => {
-                        log::error!("Unable to render {e}");
-                    }
+                };
+                let mut encoder =
+                    renderer
+                        .device()
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("command buffer"),
+                        });
+
+                scene.draw(&frame, &mut encoder);
+
+                // UI pass
+                {
+                    egui_renderer.begin_frame(window);
+
+                    egui::Window::new("Hello").show(egui_renderer.context(), |ui| {
+                        ui.label("Label");
+                    });
+
+                    let size = window.inner_size();
+                    egui_renderer
+                        .end_frame_and_draw(
+                            renderer.device(),
+                            renderer.queue(),
+                            &mut encoder,
+                            window,
+                            frame.view(),
+                            &ScreenDescriptor {
+                                size_in_pixels: [size.width, size.height],
+                                pixels_per_point: window.scale_factor() as f32,
+                            },
+                        )
+                        .expect("Failed to end egui frame");
                 }
+
+                // finalize the frame
+                renderer.submit(frame, [encoder.finish()]);
                 self.next_frame += self.frame_time;
             }
             _ => {}
