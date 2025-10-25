@@ -61,9 +61,30 @@ impl GpuSimUniforms {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuFragUniforms {
     pub time_sec: f32,
+    pub height_scale: f32,
+    pub ambient_intensity: f32,
+    pub diffuse_intensity: f32,
+    pub specular_intensity: f32,
+    pub specular_power: f32,
+    pub normal_blur_radius: f32,
+    pub _pad_align_16: [f32; 1],
+    pub light_dir: [f32; 4],
+}
 
-    // 16-byte alignment for WGSL
-    pub _pad_align_16: [f32; 3],
+impl Default for GpuFragUniforms {
+    fn default() -> Self {
+        Self {
+            time_sec: 0.0,
+            height_scale: 35.0,
+            ambient_intensity: 0.35,
+            diffuse_intensity: 1.85,
+            specular_intensity: 1.15,
+            specular_power: 32.0,
+            normal_blur_radius: 3.0,
+            _pad_align_16: [0.0; 1],
+            light_dir: [0.3, 0.8, 0.5, 0.0],
+        }
+    }
 }
 
 pub struct SimTextures {

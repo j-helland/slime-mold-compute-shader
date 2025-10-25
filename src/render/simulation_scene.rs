@@ -33,10 +33,8 @@ impl SimulationScene {
         let textures = SimTextures::new(device, sim.config.texture);
         textures.clear(queue);
         let bind_groups = SimulationBindGroups::new(device, &buffers, &textures);
-        let initial_frag_uniforms = GpuFragUniforms {
-            time_sec: time.as_secs_f32(),
-            _pad_align_16: Default::default(),
-        };
+        let mut initial_frag_uniforms = GpuFragUniforms::default();
+        initial_frag_uniforms.time_sec = time.as_secs_f32();
         queue.write_buffer(
             bind_groups.frag_uniforms(),
             0,
@@ -64,10 +62,8 @@ impl SimulationScene {
         self.textures.clear(queue);
 
         self.bind_groups = SimulationBindGroups::new(device, &self.buffers, &self.textures);
-        let frag_uniforms = GpuFragUniforms {
-            time_sec: self.time_accum.as_secs_f32(),
-            _pad_align_16: Default::default(),
-        };
+        let mut frag_uniforms = GpuFragUniforms::default();
+        frag_uniforms.time_sec = self.time_accum.as_secs_f32();
         queue.write_buffer(
             self.bind_groups.frag_uniforms(),
             0,
@@ -121,10 +117,8 @@ impl SimulationScene {
 
         self.textures.clear_particle_map(queue);
 
-        let frag_uniforms = GpuFragUniforms {
-            time_sec: self.time_accum.as_secs_f32(),
-            _pad_align_16: [0.0; 3],
-        };
+        let mut frag_uniforms = GpuFragUniforms::default();
+        frag_uniforms.time_sec = self.time_accum.as_secs_f32();
         queue.write_buffer(
             self.bind_groups.frag_uniforms(),
             0,
